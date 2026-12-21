@@ -1,0 +1,47 @@
+name: Sync upstream miosflasher & build IPA
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      new_tag: ${{ steps.sync.outputs.new_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup Java (jadx)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Sync upstream
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash Scripts/sync_upstream.sh
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.new_tag != ''
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      tag: ${{ needs.sync.outputs.new_tag }}

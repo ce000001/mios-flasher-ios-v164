@@ -15,6 +15,11 @@ let package = Package(
             name: "MiOSFlasherCore",
             path: "Sources/MiOSFlasherCore"
         ),
+        .executableTarget(
+            name: "mios-validate",
+            dependencies: ["MiOSFlasherCore"],
+            path: "Scripts/mios-validate"
+        ),
         .testTarget(
             name: "MiOSFlasherCoreTests",
             dependencies: ["MiOSFlasherCore"],
