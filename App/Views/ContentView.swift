@@ -194,7 +194,7 @@ struct ContentView: View {
                     OtaCard(showFirmwarePicker: $showFirmwarePicker, confirmFlash: $confirmFlash)
                     ThemeCard(showThemePicker: $showThemePicker)
                     LogCard()
-                    Text("协议移植自 miosflasher_v1.6.0.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                    Text("协议移植自 miosflasher_v1.6.2.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
                         .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                         .multilineTextAlignment(.center)
@@ -249,7 +249,7 @@ struct HeaderCard: View {
                 Spacer()
             }
             HStack(spacing: 6) {
-                Pill(text: "v1.6.0 iOS", color: Palette.blue)
+                Pill(text: "v1.6.2 iOS", color: Palette.blue)
                 Pill(text: model.buildLabel, color: Palette.muted)
                 Pill(text: model.bluetoothReady ? "蓝牙已就绪" : "蓝牙未就绪",
                      color: model.bluetoothReady ? Palette.green : Palette.amber)
@@ -574,7 +574,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.6.0：NTM1 顶栏 / 弹窗自定义、EXT 190..193 电压寄存器，向后兼容旧主题")
+                Text("· 本版支持 mios-tft v1.6.2：通话状态/计时寄存器 EXT_CALL_STATE(285) / EXT_CALL_ELAPSED_S(286)、DYN_POPUP_BODY 纯净正文，动能回收文案对齐原厂「关闭 / 弱 / 标准」，向后兼容旧主题")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -705,7 +705,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.6.0 已内置 EVA / BMW iDrive 8 / KTM 赛道三套主题，上传新版主题不会自动覆盖旧槽位，请先切回内置或删除旧槽位")
+            Text("· v1.6.2 已内置 EVA 战术蜂窝（含来电响铃/通话双态弹窗）/ BMW iDrive 8 / KTM 赛道三套主题，上传新版主题不会自动覆盖旧槽位，请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)

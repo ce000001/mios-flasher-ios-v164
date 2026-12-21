@@ -36,8 +36,8 @@ targets:
       base:
         PRODUCT_NAME: MiOSFlasher
         PRODUCT_BUNDLE_IDENTIFIER: com.mios.flasher
-        MARKETING_VERSION: "1.6.0"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.6.2"
+        CURRENT_PROJECT_VERSION: "16"
         INFOPLIST_FILE: Support/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"

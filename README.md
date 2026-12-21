@@ -1,10 +1,12 @@
 # MIOS Flasher · iOS（九号 TFT 2.5.15「米系」仪表固件 / 主题刷写器）
 
-把 Android 版 `miosflasher_v1.6.0.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
+把 Android 版 `miosflasher_v1.6.2.apk`（`com.mios.flasher`，来自 [ninebot-tft-miui-firmware](https://github.com/ampm801031-ux/ninebot-tft-miui-firmware)）**完整逆向后重写为 Swift/SwiftUI 的 iOS 实现**，协议层与 Android 原实现逐字节一致，由 GitHub Actions 云端编译产出**未签名 IPA**。
+
+> 本仓库为 [Wwwht123/mios-flasher-ios](https://github.com/Wwwht123/mios-flasher-ios) 的同步分支，已按上游 `miosflasher_v1.6.2.apk` 重新核对协议并更新资源校验（build 16）。
 
 > 只用于自己车辆仪表的固件升级与主题维护。刷机有风险，请确认 TFT 版本为 **2.5.15（0x025F）** 再操作。
 >
-> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.0 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`eva_system01.ntm` 均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
+> **Git 历史中不包含第三方固件包与主题包**（云端构建时会从上游 v1.6.2 Release 临时下载并打进入 IPA）（`mios-tft.bin`、原厂回滚包、`eva_system01.ntm` 均已移除且不进入 Git 历史），请自行从官方 APK / Release 提取后通过 App 的「导入本地固件 / 本地主题」加载，或自行放入 `App/Resources/` 本地构建。
 
 ---
 
@@ -173,9 +175,9 @@ swift test
 
 ---
 
-## 7. 同步上游更新（上游仓库已到 v1.6.0）
+## 7. 同步上游更新（上游仓库已到 v1.6.2）
 
-上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.6.0**：
+上游每发一版，按下面四步同步即可，本仓库已按此流程对齐到 **v1.6.2**：
 
 1. **拉新包**：`gh release download <tag> --repo ampm801031-ux/ninebot-tft-miui-firmware`，拿到新 APK 与新资产。
 2. **判协议是否变了**：`jadx -d src --no-res <apk>`，与上一版反编译结果比对
@@ -184,6 +186,20 @@ swift test
    （jadx 偶尔会把某些方法判为"Method not decompiled"，那是反编译失败不是改动，用 `--fallback` 或比对字面量/常量确认。）
 3. **换本地内置资源（可选）**：`unzip -p <apk> assets/xxx > App/Resources/xxx`，并更新 `AppModel.miosAsset` 的 `expectedSize` / `expectedSha256` 与界面版本文案。`App/Resources/*.bin|*.ntm` 已被 `.gitignore` 忽略，只留在本地，不要提交。
 4. **验证 + 云编译**：`swift test`（核心层）→ 推送 → 等 macos-15 Actions → `gh release upload` 更新资产。
+
+### v1.6.2 同步记录（2026-12-21）
+
+| 项目 | v1.6.0 | v1.6.2 |
+| --- | --- | --- |
+| `mios-tft.bin` | 4,158,692 B / `b8b2cee6…` | **4,160,624 B / `c00844a2…`** |
+| `eva_system01.ntm` | 414,576 B / `fb5975c7…` | **439,936 B / `549f2597…`**（含来电响铃 / 通话双态弹窗） |
+| `bmw_id8.ntm` | 950,664 B / `d0bfc31a…` | 未变 |
+| `ktm_track_big.ntm` | 482,000 B / `de5bf4ad…` | 未变 |
+| 原厂回滚包 | 3,995,664 B / `5e1ad2ce…` | 未变 |
+| 协议层（BLE / Encryption2 / OTA / MTH1 / NTM1 校验） | — | **零改动**：`jadx` 反编译 1.6.0 与 1.6.2 逐文件比对，仅 `MainActivity` 有差异（`SHA256_MIOS_TFT` / `SIZE_MIOS_TFT` 常量、版本文案、更新说明文案）；`NinebotEncryption2` / `VehicleBleClient` / `PairingKeyStore` / `WifiP2pHelper` / `VehicleModelCatalog` / `ThemeUploadClient` / `WifiTftOtaClient` 全部字节级一致 |
+| 上游新增 | — | 固件侧：来电响铃 / 通话全流程滚轮交互、动能回收三档文案对齐原厂「关闭 / 弱 / 标准」、NTM1 通话状态寄存器 `EXT_CALL_STATE(285)` / `EXT_CALL_ELAPSED_S(286)`、纯净 `DYN_POPUP_BODY` 子索引；iOS 侧只更新内置固件哈希 / 大小、版本文案与单测断言（固件总 md5 `99a17341…`，EVA 主题 CRC32 `0x6963D93A`） |
+
+> 升级提醒：新版 `.ntm` 不会自动覆盖正在启用中的旧主题槽位，上传前先切回内置或删除旧槽位。
 
 ### v1.6.0 同步记录（2026-12-19）
 
@@ -216,4 +232,4 @@ swift test
 
 本项目是对公开 APK 的协议级互操作实现，不含任何厂商私有密钥或后端服务。刷机、改主题可能造成仪表无法启动、车辆功能异常，风险自负；请勿在行车状态下操作（主题服务本身也有 >0.5 km/h 的行车锁）。
 
-原 Android 项目与固件版权归其作者所有。
+原 Android 项目与固件版权归其作者所有；iOS 重制版源自 [Wwwht123/mios-flasher-ios](https://github.com/Wwwht123/mios-flasher-ios)。
