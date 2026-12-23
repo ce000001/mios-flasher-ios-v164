@@ -15,6 +15,11 @@ final class FakeRpcChannel: RpcChannel {
     var lastDataLength = 0
     var uploadedBytes = [UInt8]()
     var calls: [UInt8] = []
+    var fsStatus = 0
+    var fsReclaimed: UInt32 = 0
+    var fsReclaimedFiles = 0
+    var fsEntries: [(name: String, isDir: Bool, tag: Int, size: UInt32)] = []
+    var fsDeletedPaths: [String] = []
 
     init(label: String = "TCP 16869") {
         self.label = label
@@ -87,6 +92,47 @@ final class FakeRpcChannel: RpcChannel {
         case .select:
             activeSlot = slot
             return response(op: op, slot: slot, status: 0, reqId: reqId, offset: 0, length: 0, crc: catalogSeq, body: [])
+        case .fsStat:
+            if fsStatus != 0 {
+                return response(op: op, slot: slot, status: fsStatus, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
+            }
+            var body = [UInt8](repeating: 0, count: 24)
+            let fields: [UInt32] = [4_194_304, 1_048_576, 3_145_728, 1_500_000, 65_536]
+            for (idx, value) in fields.enumerated() {
+                let bytes = LE.u32(Int(value))
+                for i in 0..<4 { body[idx * 4 + i] = bytes[i] }
+            }
+            let block = LE.u32(4096)
+            body[20] = block[0]
+            body[21] = block[1]
+            body[22] = UInt8(fsEntries.filter { !$0.isDir && $0.tag != 0 }.count & 0xFF)
+            body[23] = UInt8(fsEntries.filter { $0.tag == 2 }.count & 0xFF)
+            let reclaimed = slot == 1 ? fsReclaimed : 0
+            let reclaimedFiles = slot == 1 ? fsReclaimedFiles : 0
+            return response(op: op, slot: reclaimedFiles, status: 0, reqId: reqId, offset: Int(reclaimed), length: 24, crc: 0, body: body)
+        case .fsList:
+            if fsStatus != 0 {
+                return response(op: op, slot: 0, status: fsStatus, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
+            }
+            var body = [UInt8]()
+            for entry in fsEntries {
+                var rec = [UInt8](repeating: 0, count: 72)
+                let size = LE.u32(Int(entry.size))
+                for i in 0..<4 { rec[i] = size[i] }
+                rec[4] = entry.isDir ? 1 : 0
+                rec[5] = UInt8(entry.tag & 0xFF)
+                let nameBytes = Array(entry.name.utf8)
+                for i in 0..<min(nameBytes.count, 63) { rec[8 + i] = nameBytes[i] }
+                body.append(contentsOf: rec)
+            }
+            return response(op: op, slot: 0, status: 0, reqId: reqId, offset: fsEntries.count, length: body.count, crc: 0, body: body)
+        case .fsDelete:
+            if fsStatus != 0 {
+                return response(op: op, slot: 0, status: fsStatus, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
+            }
+            let path = String(decoding: payload.dropLast(), as: UTF8.self)
+            fsDeletedPaths.append(path)
+            return response(op: op, slot: 0, status: 0, reqId: reqId, offset: 4096, length: 0, crc: 0, body: [])
         case .delete, .abort, .none:
             return response(op: op, slot: slot, status: 0, reqId: reqId, offset: 0, length: 0, crc: 0, body: [])
         }
@@ -151,6 +197,53 @@ final class MthClientTests: XCTestCase {
         XCTAssertEqual(catalog.slots[3].size, 4)
         XCTAssertTrue(catalog.slots[3].used)
         XCTAssertFalse(catalog.slots[0].used)
+    }
+
+    func testFsStatListAndDelete() throws {
+        let channel = FakeRpcChannel()
+        channel.fsEntries = [
+            (name: "mios", isDir: true, tag: 1, size: 0),
+            (name: "stage.tmp", isDir: false, tag: 2, size: 65_536),
+            (name: "sys.bin", isDir: false, tag: 0, size: 1024),
+            (name: "theme.ntm", isDir: false, tag: 3, size: 892_132),
+        ]
+        channel.fsReclaimed = 65_536
+        channel.fsReclaimedFiles = 1
+        let client = MthClient(channel: channel)
+
+        let stat = try client.fsStat(enforce: false)
+        XCTAssertEqual(stat?.totalBytes, 4_194_304)
+        XCTAssertEqual(stat?.freeBytes, 1_048_576)
+        XCTAssertEqual(stat?.usedBytes, 3_145_728)
+        XCTAssertEqual(stat?.blockSize, 4096)
+        XCTAssertEqual(stat?.miosFiles, 3)
+        XCTAssertEqual(stat?.orphanFiles, 1)
+        XCTAssertEqual(stat?.reclaimedBytes, 0)
+
+        let cleaned = try client.fsStat(enforce: true)
+        XCTAssertEqual(cleaned?.reclaimedBytes, 65_536)
+        XCTAssertEqual(cleaned?.reclaimedFiles, 1)
+
+        let entries = try client.listFsDir("/data/mios")
+        XCTAssertEqual(entries.map(\.name), ["mios", "stage.tmp", "sys.bin", "theme.ntm"])
+        XCTAssertTrue(entries[0].isDir)
+        XCTAssertEqual(entries[0].fullPath, "/data/mios/mios")
+        XCTAssertTrue(entries[2].isSystemProtected)
+        XCTAssertFalse(entries[1].isSystemProtected)
+
+        let freed = try client.deleteFsEntry("/data/mios/stage.tmp")
+        XCTAssertEqual(freed, 4096)
+        XCTAssertEqual(channel.fsDeletedPaths, ["/data/mios/stage.tmp"])
+        XCTAssertThrowsError(try client.deleteFsEntry("/data/mios"))
+        XCTAssertThrowsError(try client.deleteFsEntry("/etc/passwd"))
+    }
+
+    func testFsStatUnsupportedReturnsNil() throws {
+        let channel = FakeRpcChannel()
+        channel.fsStatus = 1
+        let client = MthClient(channel: channel)
+        XCTAssertNil(try client.fsStat(enforce: false))
+        XCTAssertThrowsError(try client.fsStat(enforce: true))
     }
 
     func testSelectAndDelete() throws {
