@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       new_tag: ${{ steps.sync.outputs.new_tag }}

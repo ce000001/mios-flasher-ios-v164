@@ -23,7 +23,7 @@ new_ver = new_tag.lstrip("v")
 
 FW = "mios-tft.bin"
 STOCK = "Stock_TFT_2.5.15_FullAB_Rollback.bin"
-THEMES = {"eva_system01": "eva_system01.ntm", "bmw_id8": "bmw_id8.ntm", "ktm_track_big": "ktm_track_big.ntm"}
+THEMES = {"xiaomi_os": "xiaomi_os.ntm", "eva_system01": "eva_system01.ntm", "bmw_id8": "bmw_id8.ntm", "ktm_track_big": "ktm_track_big.ntm"}
 
 
 def asset_stats(folder):
@@ -50,14 +50,17 @@ def require(name):
 def parse_validator(text):
     fw = None
     themes = {}
+    parts = {}
     for line in text.splitlines():
-        parts = line.split()
-        if not parts:
+        tokens = line.split()
+        if not tokens:
             continue
-        kv = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
-        if parts[0] == "FW":
+        kv = dict(p.split("=", 1) for p in tokens[1:] if "=" in p)
+        if tokens[0] == "FW":
             fw = kv
-        elif parts[0] == "THEME":
+        elif tokens[0] == "PART":
+            parts[kv["name"]] = {"size": int(kv["size"]), "md5": kv.get("md5", "")}
+        elif tokens[0] == "THEME":
             themes[kv["slug"]] = {
                 "total": int(kv["total"]),
                 "crc": int(kv["crc"]),
@@ -66,10 +69,10 @@ def parse_validator(text):
             }
     if fw is None:
         sys.exit("validator output has no FW line")
-    return fw, themes
+    return fw, themes, parts
 
 
-fw_info, theme_info = parse_validator(io.open(validator_out, encoding="utf-8").read())
+fw_info, theme_info, part_info = parse_validator(io.open(validator_out, encoding="utf-8").read())
 
 # --- release notes summary -------------------------------------------------
 def summarize(md_text, limit=200):
@@ -170,19 +173,19 @@ new_build = globals().get("NEW_BUILD", "?")
 # --- .github/workflows/build-ipa.yml --------------------------------------
 def patch_workflow(s):
     s = s.replace(old_ver, new_ver)
-    for name in (FW, STOCK, *THEMES.values()):
+    m = re.search(r"^([ \t]*)cat > /tmp/asset\.sha256 <<'SUMS'\r?\n(.*?)\r?\n[ \t]*SUMS[ \t]*\r?\n", s, flags=re.S | re.M)
+    if not m:
+        sys.exit("workflow SUMS heredoc not found")
+    base = m.group(1)
+    line_indent = base
+    ordered = [FW, STOCK] + [n for n in sorted(new_stats) if n.endswith(".ntm")]
+    lines = []
+    for name in ordered:
         if name not in new_stats:
             continue
-        sha = new_stats[name]["sha"]
-        s, n = re.subn(
-            r"^(\s*)[0-9a-f]{64}(  App/Resources/" + re.escape(name) + r"\s*)$",
-            lambda m: m.group(1) + sha + m.group(2),
-            s,
-            flags=re.M,
-        )
-        if n != 1:
-            sys.exit(f"workflow hash line for {name} matched {n} times")
-    return s
+        lines.append(f"{line_indent}{new_stats[name]['sha']}  App/Resources/{name}")
+    block = f"{base}cat > /tmp/asset.sha256 <<'SUMS'\n" + "\n".join(lines) + f"\n{base}SUMS\n"
+    return s[:m.start()] + block + s[m.end():]
 
 
 rw(".github/workflows/build-ipa.yml", patch_workflow)
@@ -203,6 +206,18 @@ def patch_tests(s):
     )
     if n1 != 1 or n2 != 1:
         sys.exit(f"firmware test regex failed (count={n1}, md5={n2})")
+
+    def patch_part(m):
+        name = m.group(2)
+        if name not in part_info:
+            return m.group(0)
+        return f"{m.group(1)}{part_info[name]['size']:_}{m.group(3)}"
+
+    s = re.sub(
+        r'(let \w+Part = info\.partitions\.first \{ \$0\.name == "([^"]+)" \}\s*\n\s*XCTAssertEqual\(\w+\?\.size, )[\d_]+(\))',
+        patch_part,
+        s,
+    )
 
     def patch_block(text, func_name, slug):
         if slug not in theme_info:
@@ -226,6 +241,8 @@ def patch_tests(s):
     s = patch_block(s, "testThemePackageValidation", "eva_system01")
     s = patch_block(s, "testBMWId8ThemePackageValidation", "bmw_id8")
     s = patch_block(s, "testKTMThemePackageValidation", "ktm_track_big")
+    if "testXiaomiOSThemePackageValidation" in s:
+        s = patch_block(s, "testXiaomiOSThemePackageValidation", "xiaomi_os")
     return s
 
 
@@ -256,6 +273,7 @@ def patch_readme(s):
     date = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))).strftime("%Y-%m-%d")
     rows = [
         fmt_asset_row("mios-tft.bin", FW),
+        fmt_asset_row("xiaomi_os.ntm", "xiaomi_os.ntm"),
         fmt_asset_row("eva_system01.ntm", "eva_system01.ntm"),
         fmt_asset_row("bmw_id8.ntm", "bmw_id8.ntm"),
         fmt_asset_row("ktm_track_big.ntm", "ktm_track_big.ntm"),

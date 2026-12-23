@@ -4,3 +4,6 @@
 
 - `mios-tft.bin`
 - `eva_system01.ntm`
+- `bmw_id8.ntm`
+- `ktm_track_big.ntm`
+- `xiaomi_os.ntm`

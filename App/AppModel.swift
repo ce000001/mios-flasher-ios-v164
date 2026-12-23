@@ -29,7 +29,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .mios: return "mios-tft v1.6.2（米系主题）"
+        case .mios: return "mios-tft v1.6.4（米系主题）"
         case .stock: return "原厂 2.5.15 回滚包"
         case .custom: return "本地自定义固件"
         }
@@ -37,7 +37,7 @@ enum FirmwareChoice: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
-        case .mios: return "米系 v1.6.2"
+        case .mios: return "米系 v1.6.4"
         case .stock: return "原厂回滚"
         case .custom: return "自定义"
         }
@@ -51,6 +51,7 @@ struct FirmwareAsset {
 }
 
 enum BuiltinTheme: String, CaseIterable, Identifiable {
+    case xiaomi = "xiaomi_os"
     case eva = "eva_system01"
     case bmw = "bmw_id8"
     case ktm = "ktm_track_big"
@@ -59,6 +60,7 @@ enum BuiltinTheme: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .xiaomi: return "小米澎湃 OS · 光域"
         case .eva: return "EVA 战术蜂窝"
         case .bmw: return "BMW iDrive 8"
         case .ktm: return "KTM 赛道·大数字"
@@ -119,6 +121,13 @@ final class AppModel: ObservableObject {
     @Published var importedThemeName: String?
     @Published var importedThemeData: [UInt8]?
 
+    // MARK: /data filesystem (v1.6.4+)
+    @Published var fsStat: MthClient.FsStat?
+    @Published var fsEntries: [MthClient.FsEntry] = []
+    @Published var fsPath: String = "/data/mios"
+    @Published var fsBusy = false
+    @Published var fsStage = ""
+
     // MARK: Log
     @Published var logs: [String] = []
 
@@ -134,8 +143,8 @@ final class AppModel: ObservableObject {
     private var flashToken: CancelToken?
 
     static let miosAsset = FirmwareAsset(resourceName: "mios-tft",
-                                         expectedSize: 4_160_624,
-                                         expectedSha256: "c00844a285eea982a388307fda6dbb584a6c417a9898238932cb5cbce95a09e0")
+                                         expectedSize: 4_164_709,
+                                         expectedSha256: "b768ebd6c8c1f6548fe09d09c4291ad35398a3693c1d1684caf54f4b3ef8eb1b")
     static let stockAsset = FirmwareAsset(resourceName: "Stock_TFT_2.5.15_FullAB_Rollback",
                                           expectedSize: 3_995_664,
                                           expectedSha256: "5e1ad2ce64c94f03183f2679c8ab5abc6c83dca2040d34332291b1be55db0a6a")
@@ -192,7 +201,7 @@ final class AppModel: ObservableObject {
         }
         session.start()
         savedKeyCount = keyStore.count()
-        log("miosflasher iOS v1.6.2 初始化完成")
+        log("miosflasher iOS v1.6.4 初始化完成")
         log(AppModel.hasBundledMios
             ? "内置固件 #1: mios-tft.bin (\(AppModel.miosAsset.expectedSize) B)"
             : "未内置 mios-tft.bin，请从本地导入固件")
@@ -516,7 +525,7 @@ final class AppModel: ObservableObject {
         switch choice {
         case .mios:
             let data = try loadBundled(AppModel.miosAsset)
-            return (data, "米系 mios-tft v1.6.2")
+            return (data, "米系 mios-tft v1.6.4")
         case .stock:
             let data = try loadBundled(AppModel.stockAsset)
             return (data, "原厂 2.5.15 回滚包")
@@ -846,6 +855,107 @@ final class AppModel: ObservableObject {
                 self.ui {
                     self.themeBusy = false
                     self.themeStage = "删除失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    // MARK: - /data capacity & file manager (MTH1 FS_STAT / FS_LIST / FS_DELETE)
+
+    static func formatBytes(_ value: Int) -> String {
+        if value >= 1_048_576 { return String(format: "%.2f MB", Double(value) / 1_048_576.0) }
+        if value >= 1024 { return String(format: "%.1f KB", Double(value) / 1024.0) }
+        return "\(value) B"
+    }
+
+    /// Reads `/data` capacity (and when `cleanup == true` triggers orphan /
+    /// `stage.tmp` reclaim on the dashboard, enforcing the v1.6.4+ FS_STAT op).
+    func refreshFsStat(cleanup: Bool = false) {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !fsBusy, !themeBusy else { return }
+        fsBusy = true
+        fsStage = cleanup ? "正在清理 /data 残留..." : "正在读取 /data 容量..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let stat = try client.fsStat(enforce: cleanup)
+                client.close()
+                self.ui {
+                    self.fsBusy = false
+                    self.fsStat = stat
+                    if cleanup {
+                        let files = stat?.reclaimedFiles ?? 0
+                        let bytes = Int(stat?.reclaimedBytes ?? 0)
+                        self.fsStage = "已清理 \(files) 个残留文件，释放 \(AppModel.formatBytes(bytes))"
+                    } else {
+                        self.fsStage = stat == nil ? "当前车机固件不支持 /data 容量接口（需 v1.6.4+ mios-tft）" : "已读取 /data 容量"
+                    }
+                    self.log(self.fsStage)
+                }
+            } catch {
+                self.ui {
+                    self.fsBusy = false
+                    self.fsStage = "容量查询失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func listFsDir(_ path: String) {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !fsBusy, !themeBusy else { return }
+        fsBusy = true
+        fsStage = "正在读取目录 \(path) ..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let entries = try client.listFsDir(path)
+                client.close()
+                self.ui {
+                    self.fsBusy = false
+                    self.fsPath = path
+                    self.fsEntries = entries
+                    self.fsStage = "\(path): \(entries.count) 项"
+                    self.log("目录 \(path): \(entries.count) 项")
+                    self.refreshFsStat()
+                }
+            } catch {
+                self.ui {
+                    self.fsBusy = false
+                    self.fsStage = "读取目录失败: \(error.localizedDescription)"
+                    self.log("[ERR] \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func deleteFsEntry(_ entry: MthClient.FsEntry) {
+        let host = tftIP.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !fsBusy, !themeBusy else { return }
+        guard !entry.isSystemProtected else {
+            fsStage = "系统/原厂文件只读保护，拒绝删除 \(entry.fullPath)"
+            log("[ERR] \(fsStage)")
+            return
+        }
+        fsBusy = true
+        fsStage = "正在删除 \(entry.fullPath) ..."
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let client = try self.makeThemeClient(host: host)
+                let freed = try client.deleteFsEntry(entry.fullPath)
+                client.close()
+                self.ui {
+                    self.fsBusy = false
+                    self.fsStage = "已删除 \(entry.fullPath)，释放 \(AppModel.formatBytes(Int(freed)))"
+                    self.log(self.fsStage)
+                    self.listFsDir(self.fsPath)
+                }
+            } catch {
+                self.ui {
+                    self.fsBusy = false
+                    self.fsStage = "删除失败: \(error.localizedDescription)"
                     self.log("[ERR] \(error.localizedDescription)")
                 }
             }

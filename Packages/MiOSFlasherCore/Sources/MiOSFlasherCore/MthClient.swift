@@ -14,6 +14,12 @@ public final class MthClient {
     public static let maxReconcileAttempts = 2   // 重新对齐上传会话
     public static let maxFullCrcAttempts = 2     // 整包 CRC 重试（整包重传）
     public static let maxCatalogAttempts = 3     // UDP 分页目录尝试次数
+    /// FS_DELETE 的 systemToken 槽位字节（对齐 Android MTH_FS_DELETE_SYS_TOKEN）。
+    public static let fsDeleteSysToken = 165
+    public static let fsTagSystem = 0
+    public static let fsTagMiosProtected = 1
+    public static let fsTagMiosOrphan = 2
+    public static let fsTagMiosExtra = 3
 
     public enum Op: UInt8 {
         case hello = 1
@@ -24,6 +30,9 @@ public final class MthClient {
         case abort = 19
         case select = 32
         case delete = 33
+        case fsStat = 48
+        case fsList = 49
+        case fsDelete = 50
     }
 
     public struct SlotInfo: Identifiable {
@@ -49,6 +58,36 @@ public final class MthClient {
     public struct SelectResult {
         public let activeSlot: Int
         public let seq: UInt32
+    }
+
+    /// `/data` 分区容量统计（FS_STAT = 48）。
+    public struct FsStat {
+        public let totalBytes: UInt32
+        public let freeBytes: UInt32
+        public let usedBytes: UInt32
+        public let miosBytes: UInt32
+        public let orphanBytes: UInt32
+        public let blockSize: Int
+        public let miosFiles: Int
+        public let orphanFiles: Int
+        public let reclaimedBytes: UInt32
+        public let reclaimedFiles: Int
+    }
+
+    /// `/data` 目录项（FS_LIST = 49）。`tag`：0 系统/原厂（只读保护），1 MiOS 保护，2 残留，3 额外。
+    public struct FsEntry: Identifiable {
+        public let name: String
+        public let fullPath: String
+        public let size: UInt32
+        public let isDir: Bool
+        public let tag: Int
+        public var id: String { fullPath }
+        public var isSystemProtected: Bool { tag == MthClient.fsTagSystem }
+    }
+
+    public struct CatalogSnapshot {
+        public let catalog: Catalog
+        public let fsStat: FsStat?
     }
 
     public typealias ProgressHandler = (_ offset: Int, _ total: Int, _ message: String) -> Void
@@ -367,6 +406,147 @@ public final class MthClient {
                     offset: enforceIdentity ? Int(expectedSeq) : 0,
                     length: enforceIdentity ? 1 : 0,
                     crc32: enforceIdentity ? expectedCrc : 0)
+    }
+
+    // MARK: - /data filesystem (v1.6.4+)
+
+    /// Reads `/data` capacity stats. `enforce == false` returns nil when the
+    /// dashboard firmware predates the FS_STAT opcode (status=1); `enforce == true`
+    /// also triggers orphan/`stage.tmp` reclaim on the dashboard side and throws
+    /// when unsupported.
+    public func fsStat(enforce: Bool = false) throws -> FsStat? {
+        do {
+            return try rpcFsStat(enforce: enforce)
+        } catch let status as MthStatusError {
+            if status.status == 1 {
+                if !enforce { return nil }
+                throw NinebotError.transport("当前车机固件不支持 /data 容量与残留清理接口，请先升级至本版最新 mios-tft 固件")
+            }
+            throw status
+        }
+    }
+
+    private func rpcFsStat(enforce: Bool) throws -> FsStat {
+        let response = try rpc(.fsStat, slot: enforce ? 1 : 0)
+        guard response.count >= 48, Int(response.i32le(at: 16)) >= 24 else {
+            throw NinebotError.transport("/data 分区统计返回长度异常 (\(response.count) B)")
+        }
+        return FsStat(totalBytes: response.u32le(at: 24),
+                      freeBytes: response.u32le(at: 28),
+                      usedBytes: response.u32le(at: 32),
+                      miosBytes: response.u32le(at: 36),
+                      orphanBytes: response.u32le(at: 40),
+                      blockSize: response.u16le(at: 44),
+                      miosFiles: Int(response[46]),
+                      orphanFiles: Int(response[47]),
+                      reclaimedBytes: enforce ? response.u32le(at: 12) : 0,
+                      reclaimedFiles: enforce ? Int(response[6]) : 0)
+    }
+
+    /// Lists a directory under `/data` (paginated, up to 4 entries per page).
+    public func listFsDir(_ path: String) throws -> [FsEntry] {
+        let normalized = try MthClient.normalizeDataPath(path, allowRoot: true)
+        let payload = MthClient.cStringBytes(normalized)
+        var entries: [FsEntry] = []
+        var pageOffset = 0
+        for _ in 0..<64 {
+            let response: [UInt8]
+            do {
+                response = try rpc(.fsList, slot: 0, offset: pageOffset, length: 4, crc32: 0, payload: payload)
+            } catch let status as MthStatusError where status.status == 1 {
+                throw NinebotError.transport("无法打开目录 \(normalized)（路径不存在，或当前车机固件尚未升级至支持 /data 文件管理的最新版本）")
+            }
+            let more = Int(response[6])
+            let count = Int(response.i32le(at: 12))
+            let payloadLength = Int(response.i32le(at: 16))
+            guard count >= 0, count <= 4, payloadLength >= count * 72, response.count >= count * 72 + 24 else {
+                throw NinebotError.transport("目录分页返回异常 (cnt=\(count), len=\(response.count))")
+            }
+            for index in 0..<count {
+                let base = index * 72 + 24
+                let size = response.u32le(at: base)
+                let isDir = response[base + 4] != 0
+                let tag = Int(response[base + 5])
+                let name = MthClient.rawCString(response, base + 8, 64)
+                if name.isEmpty || name == "." || name == ".." { continue }
+                let fullPath = normalized == "/data" ? "/data/\(name)" : "\(normalized)/\(name)"
+                entries.append(FsEntry(name: name, fullPath: fullPath, size: size, isDir: isDir, tag: tag))
+            }
+            if count == 0 || more == 0 { break }
+            pageOffset += count
+        }
+        entries.sort(by: MthClient.fsEntryOrder)
+        return entries
+    }
+
+    private static func fsEntryOrder(_ a: FsEntry, _ b: FsEntry) -> Bool {
+        if a.isDir != b.isDir { return a.isDir }
+        if a.isDir {
+            let aMios = a.fullPath == "/data/mios"
+            let bMios = b.fullPath == "/data/mios"
+            if aMios != bMios { return aMios }
+        }
+        let ordered = a.name.caseInsensitiveCompare(b.name)
+        if ordered != .orderedSame { return ordered == .orderedAscending }
+        return a.name < b.name
+    }
+
+    /// Deletes a file / empty directory under `/data` (FS_DELETE = 50).
+    public func deleteFsEntry(_ path: String, systemToken: Bool = false) throws -> UInt32 {
+        let normalized = try MthClient.normalizeDataPath(path, allowRoot: false)
+        if normalized == "/data/mios" {
+            throw NinebotError.validation("禁止删除 /data/mios 主题根目录")
+        }
+        let payload = MthClient.cStringBytes(normalized)
+        do {
+            let response = try rpc(.fsDelete,
+                                   slot: systemToken ? MthClient.fsDeleteSysToken : 0,
+                                   crc32: 0,
+                                   payload: payload)
+            return response.u32le(at: 12)
+        } catch let status as MthStatusError {
+            if status.status == 1 {
+                throw NinebotError.transport("车机拒绝删除 \(normalized)（使用中的 MiOS 槽位/目录文件受防呆保护，或文件已不存在）")
+            }
+            if status.status == 4 {
+                throw NinebotError.transport("删除 \(normalized) 失败（若为文件夹，仅支持删除空文件夹；否则为 /data 分区读写错误）")
+            }
+            throw status
+        }
+    }
+
+    static func normalizeDataPath(_ path: String?, allowRoot: Bool) throws -> String {
+        guard let raw = path else {
+            if allowRoot { return "/data" }
+            throw NinebotError.validation("路径不能为空")
+        }
+        var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while p.count > 5 && p.hasSuffix("/") { p.removeLast() }
+        if p == "/data" {
+            if !allowRoot { throw NinebotError.validation("禁止操作 /data 根目录") }
+            return p
+        }
+        guard p.hasPrefix("/data/"),
+              !p.contains("//"),
+              !p.contains("/../"),
+              !p.hasSuffix("/.."),
+              !p.contains("/./"),
+              !p.hasSuffix("/.") else {
+            throw NinebotError.validation("仅允许访问 /data 分区下的合法路径: \(raw)")
+        }
+        return p
+    }
+
+    static func cStringBytes(_ text: String) -> [UInt8] {
+        Array(text.utf8) + [0]
+    }
+
+    static func rawCString(_ bytes: [UInt8], _ offset: Int, _ maxLength: Int) -> String {
+        let limit = Swift.min(bytes.count, offset + maxLength)
+        var end = offset
+        while end < limit && bytes[end] != 0 { end += 1 }
+        if end <= offset { return "" }
+        return String(decoding: bytes[offset..<end], as: UTF8.self)
     }
 
     public func sendAbort(slot: Int) {

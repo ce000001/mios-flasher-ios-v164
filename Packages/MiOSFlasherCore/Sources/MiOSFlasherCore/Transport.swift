@@ -44,12 +44,15 @@ public enum MthHeader {
             && response.u32le(at: 8) == reqId
     }
 
-    /// COMMIT / SELECT / DELETE touch Flash and may take seconds.
+    /// COMMIT / SELECT / DELETE / FS_STAT / FS_LIST / FS_DELETE touch Flash and may take seconds.
     public static func isFlashOp(_ op: UInt8) -> Bool {
         let base = op & 0x7F
         return base == MthClient.Op.commit.rawValue
             || base == MthClient.Op.select.rawValue
             || base == MthClient.Op.delete.rawValue
+            || base == MthClient.Op.fsStat.rawValue
+            || base == MthClient.Op.fsList.rawValue
+            || base == MthClient.Op.fsDelete.rawValue
     }
 }
 
@@ -72,10 +75,12 @@ public enum MthStatus: Int {
     case crc = 5
     case badNtm = 6
     case busyOta = 7
+    case noSpace = 8
+    case noMem = 9
 
     var isFatal: Bool {
         switch self {
-        case .moving, .full, .badNtm, .busyOta: return true
+        case .moving, .full, .badNtm, .busyOta, .noSpace, .noMem: return true
         default: return false
         }
     }
@@ -89,6 +94,8 @@ public enum MthStatus: Int {
         case .crc: return "传输 CRC32 校验失败"
         case .badNtm: return "车机拒绝了该主题包 (NTM1 格式或指令越界校验未通过)"
         case .busyOta: return "车机正在升级固件，暂不可上传主题"
+        case .noSpace: return "车机 /data 分区剩余空间不足 (ENOSPC)，请清理残留或删除旧主题"
+        case .noMem: return "车机运行内存碎片不足 (status=9)，请先切回内置默认主题或重启车机后再上传大主题"
         case .badRequest: return "车机返回请求错误 (status=1)"
         }
     }
@@ -108,6 +115,10 @@ public struct MthStatusError: LocalizedError {
     public var mthStatus: MthStatus { MthStatus(rawValue: status) ?? .badRequest }
 
     public var errorDescription: String? {
+        if status == 8 && responseOffset > 0 {
+            return String(format: "车机 /data 分区剩余空间不足 (剩余 %.1f KB)，请清理残留或删除旧主题 (status=8, slot=%d, offset=%d)",
+                          Double(responseOffset) / 1024.0, responseSlot, responseOffset)
+        }
         return mthStatus.message + " (status=\(status), slot=\(responseSlot), offset=\(responseOffset))"
     }
 }

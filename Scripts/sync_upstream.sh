@@ -105,7 +105,7 @@ cp "$work/assets_new/"* App/Resources/
 
 new_fw="$(grep -m1 -o -E '[0-9a-f]{64}' <<< "$(grep -m1 'SHA256_MIOS_TFT' "$work/src_new/sources/com/mios/flasher/MainActivity.java")")"
 new_fw_size="$(sed -nE 's/.*SIZE_MIOS_TFT = ([0-9]+);.*/\1/p' "$work/src_new/sources/com/mios/flasher/MainActivity.java" | head -n1)"
-real_fw_sha=$(shasum -a 256 "$work/assets_new/mios-tft.bin" | awk '{print $1}')
+real_fw_sha=$(sha256sum "$work/assets_new/mios-tft.bin" | awk '{print $1}')
 real_fw_size=$(stat -f%z "$work/assets_new/mios-tft.bin" 2>/dev/null || stat -c%s "$work/assets_new/mios-tft.bin")
 if [ "$new_fw" != "$real_fw_sha" ] || [ "$new_fw_size" != "$real_fw_size" ]; then
   echo "MainActivity constants (sha=$new_fw size=$new_fw_size) != actual asset (sha=$real_fw_sha size=$real_fw_size)"
@@ -113,7 +113,7 @@ if [ "$new_fw" != "$real_fw_sha" ] || [ "$new_fw_size" != "$real_fw_size" ]; the
   exit 1
 fi
 new_stock="$(grep -m1 -o -E '[0-9a-f]{64}' <<< "$(grep -m1 'SHA256_STOCK_ROLLBACK' "$work/src_new/sources/com/mios/flasher/MainActivity.java")")"
-real_stock_sha=$(shasum -a 256 "$work/assets_new/Stock_TFT_2.5.15_FullAB_Rollback.bin" | awk '{print $1}')
+real_stock_sha=$(sha256sum "$work/assets_new/Stock_TFT_2.5.15_FullAB_Rollback.bin" | awk '{print $1}')
 if [ "$new_stock" != "$real_stock_sha" ]; then
   echo "Stock rollback sha mismatch: MainActivity=$new_stock asset=$real_stock_sha"
   out_new_tag ""
@@ -121,11 +121,9 @@ if [ "$new_stock" != "$real_stock_sha" ]; then
 fi
 
 echo "==> validate firmware and themes"
-swift build --disable-sandbox --package-path Packages/MiOSFlasherCore --product mios-validate >/dev/null
-BIN_DIR="$(swift build --disable-sandbox --package-path Packages/MiOSFlasherCore --show-bin-path)"
 theme_args=()
 for f in App/Resources/*.ntm; do theme_args+=("$f"); done
-"$BIN_DIR/mios-validate" App/Resources/mios-tft.bin "${theme_args[@]}" | tee "$work/validate.txt"
+python3 Scripts/validate.py App/Resources/mios-tft.bin "${theme_args[@]}" | tee "$work/validate.txt"
 
 echo "==> apply changes to sources"
 python3 Scripts/apply_upstream.py "$work/assets_old" "$work/assets_new" "$old_tag" "$new_tag" "$work/validate.txt" "$work/notes.md"

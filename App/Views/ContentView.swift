@@ -194,7 +194,7 @@ struct ContentView: View {
                     OtaCard(showFirmwarePicker: $showFirmwarePicker, confirmFlash: $confirmFlash)
                     ThemeCard(showThemePicker: $showThemePicker)
                     LogCard()
-                    Text("协议移植自 miosflasher_v1.6.2.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
+                    Text("协议移植自 miosflasher_v1.6.4.apk (com.mios.flasher) · 仅用于自车仪表固件/主题维护")
                         .font(.system(size: 10))
                         .foregroundColor(Palette.muted)
                         .multilineTextAlignment(.center)
@@ -249,7 +249,7 @@ struct HeaderCard: View {
                 Spacer()
             }
             HStack(spacing: 6) {
-                Pill(text: "v1.6.2 iOS", color: Palette.blue)
+                Pill(text: "v1.6.4 iOS", color: Palette.blue)
                 Pill(text: model.buildLabel, color: Palette.muted)
                 Pill(text: model.bluetoothReady ? "蓝牙已就绪" : "蓝牙未就绪",
                      color: model.bluetoothReady ? Palette.green : Palette.amber)
@@ -574,7 +574,7 @@ struct OtaCard: View {
                 Text("· 刷写中保持仪表供电，切勿断电或远离热点")
                 Text("· 完成后仪表自动重启并校验 A/B 分区（30–60 秒）")
                 Text("· 回滚请选择「原厂 2.5.15 回滚包」，流程完全一致")
-                Text("· 本版支持 mios-tft v1.6.2：通话状态/计时寄存器 EXT_CALL_STATE(285) / EXT_CALL_ELAPSED_S(286)、DYN_POPUP_BODY 纯净正文，动能回收文案对齐原厂「关闭 / 弱 / 标准」，向后兼容旧主题")
+                Text("· 本版支持 mios-tft v1.6.4：/data 容量可视化与残留回收（FS_STAT/FS_LIST/FS_DELETE）、DIS 实时动力电池电压/电流 EXT 190/191/287/288/289、原始档位 EXT_GEAR_RAW(199)，向后兼容旧主题")
             }
             .font(.system(size: 10))
             .foregroundColor(Palette.muted)
@@ -616,6 +616,7 @@ struct ThemeCard: View {
     @EnvironmentObject private var model: AppModel
     @Binding var showThemePicker: Bool
     @State private var pendingDelete: MthClient.SlotInfo?
+    @State private var pendingFsDelete: MthClient.FsEntry?
 
     var body: some View {
         CardContainer(title: "④ 主题管理 (MTH1 / NTM1)",
@@ -687,10 +688,107 @@ struct ThemeCard: View {
                     .foregroundColor(Palette.muted)
             }
 
+            Divider().background(Palette.stroke)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("/data 分区容量").font(.system(size: 11, weight: .semibold)).foregroundColor(Palette.text)
+                    Spacer()
+                    Button(model.fsBusy ? "通信中..." : "刷新容量") { model.refreshFsStat() }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.blue)
+                        .buttonStyle(.plain)
+                        .disabled(model.fsBusy || model.themeBusy)
+                    Button("清理残留") { model.refreshFsStat(cleanup: true) }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.amber)
+                        .buttonStyle(.plain)
+                        .disabled(model.fsBusy || model.themeBusy)
+                }
+                if let stat = model.fsStat {
+                    let total = max(Int(stat.totalBytes), 1)
+                    let used = min(Int(stat.usedBytes), total)
+                    ProgressView(value: Double(used) / Double(total))
+                        .progressViewStyle(LinearProgressViewStyle(tint: used * 10 >= total * 8 ? Palette.red : Palette.green))
+                    Text("已用 \(AppModel.formatBytes(used)) / 总 \(AppModel.formatBytes(total)) · 可用 \(AppModel.formatBytes(Int(stat.freeBytes)))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Palette.muted)
+                    Text("MiOS 主题 \(AppModel.formatBytes(Int(stat.miosBytes)))（\(stat.miosFiles) 文件）· 残留 \(AppModel.formatBytes(Int(stat.orphanBytes)))（\(stat.orphanFiles) 文件）")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Palette.muted)
+                } else {
+                    Text("尚未读取容量（需 mios-tft v1.6.4+ 固件）")
+                        .font(.system(size: 10))
+                        .foregroundColor(Palette.muted)
+                }
+                HStack(spacing: 8) {
+                    Button("浏览 /data") { model.listFsDir("/data") }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.blue)
+                        .buttonStyle(.plain)
+                        .disabled(model.fsBusy || model.themeBusy)
+                    Button("浏览 /data/mios") { model.listFsDir("/data/mios") }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Palette.blue)
+                        .buttonStyle(.plain)
+                        .disabled(model.fsBusy || model.themeBusy)
+                    Spacer()
+                }
+                if !model.fsEntries.isEmpty {
+                    VStack(spacing: 4) {
+                        ForEach(model.fsEntries) { entry in
+                            HStack(spacing: 6) {
+                                Image(systemName: entry.isDir ? "folder" : "doc")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(entry.isDir ? Palette.amber : Palette.muted)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(entry.name)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Palette.text)
+                                        .lineLimit(1)
+                                    Text("\(entry.fullPath) · \(entry.size) B\(entry.isSystemProtected ? " · 只读保护" : "")")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .foregroundColor(Palette.muted)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if !entry.isSystemProtected {
+                                    Button {
+                                        pendingFsDelete = entry
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(Palette.red)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(model.fsBusy)
+                                }
+                            }
+                            Divider().background(Palette.stroke)
+                        }
+                    }
+                }
+                if !model.fsStage.isEmpty {
+                    Text(model.fsStage)
+                        .font(.system(size: 10))
+                        .foregroundColor(Palette.muted)
+                }
+            }
+            .confirmationDialog("删除 \(pendingFsDelete?.fullPath ?? "")？",
+                                isPresented: Binding(get: { pendingFsDelete != nil },
+                                                     set: { if !$0 { pendingFsDelete = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let entry = pendingFsDelete { model.deleteFsEntry(entry) }
+                    pendingFsDelete = nil
+                }
+                Button("取消", role: .cancel) { pendingFsDelete = nil }
+            }
+
             VStack(spacing: 8) {
                 ForEach(AppModel.availableBuiltinThemes) { theme in
                     ActionButton(title: "上传内置 \(theme.title)", icon: "paintpalette",
-                                 color: theme == .bmw ? Palette.blue : (theme == .ktm ? Palette.green : Palette.amber),
+                                 color: theme == .xiaomi ? Color(red: 1.0, green: 0.45, blue: 0.15) : (theme == .bmw ? Palette.blue : (theme == .ktm ? Palette.green : Palette.amber)),
                                  filled: true, disabled: model.themeBusy) {
                         model.uploadTheme(builtinTheme: theme)
                     }
@@ -705,7 +803,7 @@ struct ThemeCard: View {
                 }
             }
 
-            Text("· v1.6.2 已内置 EVA 战术蜂窝（含来电响铃/通话双态弹窗）/ BMW iDrive 8 / KTM 赛道三套主题，上传新版主题不会自动覆盖旧槽位，请先切回内置或删除旧槽位")
+            Text("· v1.6.4 已内置小米澎湃 OS · 光域（置顶全量版）/ EVA 战术蜂窝 / BMW iDrive 8 / KTM 赛道 四套主题，上传新版主题不会自动覆盖旧槽位，请先切回内置或删除旧槽位")
                 .font(.system(size: 10))
                 .foregroundColor(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
